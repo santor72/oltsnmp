@@ -87,6 +87,8 @@ class SNMPClient:
 
     async def walk(self, host: str, oid: str) -> list[tuple[str, object]]:
         api = self._hlapi()
+        from pysnmp.proto.rfc1905 import EndOfMibView
+
         target = await api["UdpTransportTarget"].create(
             (host, self.port),
             timeout=self.timeout,
@@ -94,6 +96,7 @@ class SNMPClient:
         )
 
         current_oid = oid.lstrip(".")
+        prefix = f".{current_oid}."
         results: list[tuple[str, object]] = []
 
         while True:
@@ -114,17 +117,15 @@ class SNMPClient:
             if not var_binds:
                 break
 
-            advanced = False
             for var_bind in var_binds:
-                name = "." + str(var_bind[0])
+                next_oid = str(var_bind[0])
+                name = "." + next_oid
                 value = var_bind[1]
-                if not name.startswith(oid):
+                if isinstance(value, EndOfMibView) or not name.startswith(prefix):
                     return results
+                if next_oid == current_oid:
+                    raise RuntimeError(f"SNMP walk returned a repeated OID: {name}")
                 results.append((name, value))
-                current_oid = str(var_bind[0])
-                advanced = True
-
-            if not advanced:
-                break
+                current_oid = next_oid
 
         return results

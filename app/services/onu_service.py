@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from app.core.registry import VendorRegistry
-from app.models import ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
 from app.vendors.zte.adapter import is_timeout_error
 
 
 class OnuService:
     def __init__(self, registry: VendorRegistry) -> None:
         self.registry = registry
+
+    async def get_ports(self, olt_ip: str, vendor: str | None = None) -> OLTPortsResult:
+        provider = self.registry.get(vendor).provider
+        return await provider.get_ports(olt_ip)
 
     async def get_onu(self, query: ONUQuery, vendor: str | None = None) -> ONUCustomerInfo:
         provider = self.registry.get(vendor).provider

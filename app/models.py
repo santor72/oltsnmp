@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, Field
+
+
+class OLTPortInfo(BaseModel):
+    id: str
+    name: str
+    ifindex: int
+
+
+class OLTPortsResult(BaseModel):
+    observed_at: datetime
+    ports: list[OLTPortInfo]
 
 
 class ONUCLIDetails(BaseModel):

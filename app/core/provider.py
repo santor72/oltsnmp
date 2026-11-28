@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from app.models import ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
 
 
 class VendorProvider(Protocol):
@@ -11,6 +11,8 @@ class VendorProvider(Protocol):
 
     @property
     def default_cli_fallback_access(self) -> str: ...
+
+    async def get_ports(self, olt_ip: str) -> OLTPortsResult: ...
 
     async def get_onu(self, query: ONUQuery) -> ONUCustomerInfo: ...
 

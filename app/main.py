@@ -13,7 +13,7 @@ from app.core.vendor_resolver import VendorResolver
 from app.inventory.chain import InventoryChain
 from app.inventory.snmp_platform import SNMPPlatformInventory
 from app.inventory.zabbix import ZabbixInventory
-from app.models import CacheInvalidateResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import CacheInvalidateResult, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
 from app.services.onu_service import OnuService
 from app.snmp_client import SNMPClient
 from app.vendors.zte.adapter import ZTEAdapter
@@ -265,6 +265,34 @@ async def get_onu_debug(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/ports", response_model=OLTPortsResult)
+async def get_ports(
+    response: Response,
+    olt_ip: str = Query(..., description="OLT IP address"),
+    nocache: bool = Query(False, description="Bypass cache read and refresh cached value"),
+    debug: bool = Query(False, description="Include vendor resolution debug headers"),
+    vendor: str | None = Query(None, description="Equipment vendor override"),
+) -> OLTPortsResult:
+    try:
+        settings, service, cache, resolver = _build_dependencies()
+        resolution = await resolver.resolve_details(olt_ip, vendor)
+        _apply_vendor_debug_headers(response, debug, resolution)
+        cache_key = cache.key("ports", resolution.resolved_vendor, olt_ip)
+        if not nocache:
+            cached = await _cache_get(cache, cache_key)
+            if cached is not None:
+                return OLTPortsResult.model_validate(cached)
+        result = await service.get_ports(olt_ip=olt_ip, vendor=resolution.resolved_vendor)
+        await _cache_set(cache, cache_key, result.model_dump(mode="json"), settings.cache_ttl_onus_new)
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

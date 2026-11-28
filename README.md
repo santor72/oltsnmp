@@ -17,6 +17,7 @@ Python/FastAPI сервис для опроса OLT и ONU. Исходно бы�
 - `GET /onu`
 - `GET /onup`
 - `GET /onudebug`
+- `GET /ports`
 - `GET /onus`
 - `GET /onus-new`
 - `GET /onucli`
@@ -91,6 +92,21 @@ curl "http://127.0.0.1:8000/onudebug?olt_ip=10.5.0.21&port=1/2/10&onu_id=46"
 - какой SNMP OID был построен;
 - что в ответ вернул SNMP;
 - что при этом видит CLI.
+
+### `/ports`
+
+`GET /ports?olt_ip=192.0.2.10&nocache=false` возвращает объект с
+`observed_at` (время завершения SNMP-опроса в UTC) и массивом `ports`.
+Для ZTE список содержит физические PON-порты из `IF-MIB::ifDescr`,
+включая порты без ONU, в порядке полка, слот, порт. В каждой записи
+`id` и `name` содержат полное имя, например `gpon-olt_1/1/1`, а
+`ifindex` — SNMP-индекс интерфейса. Передавайте `id` как `port`
+в `/onus-new` и `/onup`.
+
+Кеш хранит ответ целиком с TTL `CACHE_TTL_ONUS_NEW`.
+`nocache=true` пропускает чтение кеша и сохраняет результат успешного опроса.
+Успешный опрос без PON-портов возвращает `ports: []`, таймаут SNMP — HTTP 504.
+Поддерживаются параметры `vendor` и `debug`.
 
 ### `/onus`
 

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Callable
 
-from app.models import ONUCLIInfo, ONUCustomerInfo, ONUDebugCLIOutput, ONUDebugInfo, ONUDebugOIDOutput, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import OLTPortInfo, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugCLIOutput, ONUDebugInfo, ONUDebugOIDOutput, ONUInfoPerBoard, ONUQuery, ONUPortQuery
 from app.snmp_client import SNMPClient
 from app.transformers import (
     convert_byte_array_to_datetime,
@@ -22,6 +23,7 @@ from app.vendors.zte.cli_transport import ZTECLITransport
 from app.vendors.zte.oid import (
     BASE_OID_1,
     BASE_OID_2,
+    IF_DESCR_OID,
     SNMP_OID_SUFFIX,
     generate_board_pon_oids,
     generate_onup_oids,
@@ -64,6 +66,33 @@ class ZTEAdapter:
     @property
     def default_cli_fallback_access(self) -> str:
         return ZTECLITransport.default_fallback_access
+
+    async def get_ports(self, olt_ip: str) -> OLTPortsResult:
+        try:
+            rows = await self.snmp_client.walk(olt_ip, IF_DESCR_OID)
+        except RuntimeError as exc:
+            if is_timeout_error(exc):
+                raise TimeoutError(str(exc)) from exc
+            raise
+        observed_at = datetime.now(timezone.utc)
+        prefix = f"{IF_DESCR_OID}."
+        ports: dict[str, tuple[tuple[int, int, int], OLTPortInfo]] = {}
+        for oid, value in rows:
+            if_index = oid.removeprefix(prefix)
+            if not if_index.isdecimal():
+                continue
+            description = value.decode(errors="replace") if isinstance(value, bytes) else str(value)
+            if not description.startswith(("gpon-olt_", "epon-olt_")):
+                continue
+            try:
+                port = parse_onup_port(description)
+            except ValueError:
+                continue
+            position = (port.shelf_id, port.slot_id, port.port_id)
+            info = OLTPortInfo(id=description, name=description, ifindex=int(if_index))
+            ports.setdefault(description, (position, info))
+        ordered = sorted(ports.values(), key=lambda entry: (entry[0], entry[1].id))
+        return OLTPortsResult(observed_at=observed_at, ports=[info for _, info in ordered])
 
     async def get_onu(self, query: ONUQuery) -> ONUCustomerInfo:
         board_oids = generate_board_pon_oids(query.board_id, query.pon_id)
