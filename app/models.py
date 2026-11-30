@@ -61,6 +61,14 @@ class ONUCustomerInfo(BaseModel):
     cli_details: Optional[ONUCLIDetails] = None
 
 
+class ONUPortInfo(ONUCustomerInfo):
+    last_offline_at: str | None = Field(
+        default=None,
+        description="Last ONU disconnect in RFC 3339 with UTC offset, when available",
+        examples=["2026-11-30T23:04:51+03:00"],
+    )
+
+
 class ONUQuery(BaseModel):
     olt_ip: str
     board_id: int

@@ -22,13 +22,16 @@
   - `InventoryChain`
 - сервисные endpoints:
   - `/onu`
+  - `/onup`
+  - `/onudebug`
   - `/onus`
   - `/onus-new`
   - `/onucli`
   - `/cache/invalidate`
   - `/cache/clear`
 - Redis cache
-- CLI fallback из `/onu` при SNMP timeout
+- CLI fallback из `/onu` и `/onup` при SNMP timeout
+- `last_offline_at` в JSON и заголовок `X-Observed-At` в ответах `/onup`
 - Debug headers по vendor resolution
 
 ## Important Architectural Rules
@@ -39,11 +42,13 @@
 - SNMP OID формулы конкретного вендора
 - CLI команды конкретного вендора
 - TextFSM шаблоны конкретного вендора
+- семантику времени событий и чтение настроек часов OLT
 - device_type для `netmiko`
 - vendor-specific transport defaults
 
 Сейчас все это для ZTE должно жить в:
 - `app/vendors/zte/adapter.py`
+- `app/vendors/zte/clock.py`
 - `app/vendors/zte/oid.py`
 - `app/vendors/zte/cli_transport.py`
 - `app/vendors/zte/cli_parser.py`
@@ -55,6 +60,7 @@
 - собрать зависимости;
 - вызвать `VendorResolver`;
 - работать с кешем;
+- фиксировать время завершения опроса для `X-Observed-At`;
 - вернуть HTTP response.
 
 Нельзя снова тащить в routes:
@@ -108,6 +114,7 @@
 ### Vendor layer
 
 - `app/vendors/zte/adapter.py`
+- `app/vendors/zte/clock.py`
 - `app/vendors/zte/oid.py`
 - `app/vendors/zte/cli_transport.py`
 - `app/vendors/zte/cli_parser.py`
@@ -120,6 +127,7 @@
 ### Tests
 
 - `tests/test_service.py`
+- `tests/test_onup_event_time.py`
 - `tests/test_oid.py`
 - `tests/test_cli_parser.py`
 - `tests/test_vendor_resolver.py`
@@ -213,6 +221,46 @@ Debug информация уходит в response headers:
 - вызывает `ZTECLITransport`;
 - парсит ответы через TextFSM.
 
+### Время отключения в ZTE
+
+`ZTEAdapter.get_onup()` передаёт в `ZTEClock` время из сырых байтов SNMP.
+`get_onup_cli_fallback()` использует тот же расчёт для времени из истории CLI.
+Для 11-байтового `DateAndTime` используется смещение из события. Для
+8-байтовой даты и локального времени из CLI смещение определяется по
+настройкам часов конкретного OLT. Допущение об исторической применимости
+текущих настроек и ограничения сезонных правил описаны в [README](README.md#onup).
+
+## Контракт времени для /onup
+
+| Значение | Источник и ответственность |
+|---|---|
+| `last_offline` в JSON | Адаптер сохраняет прежний формат и значение поля. |
+| `last_offline_at` в JSON | Адаптер возвращает время отключения в RFC 3339 со смещением UTC либо `null`. |
+| `X-Observed-At` в заголовке | API фиксирует по часам сервера время завершения успешного сбора, в UTC до секунды с суффиксом `Z`. |
+
+`VendorProvider.get_onup()` и `VendorProvider.get_onup_cli_fallback()`
+возвращают `ONUPortInfo`. Сервис вызывает метод fallback при таймауте
+основного SNMP-опроса. Прямой вызов `/onucli` использует `get_onup_cli()`
+и возвращает `ONUCLIInfo`. Контракт заголовка относится к успешным ответам
+`/onup` и действует независимо от `debug`.
+
+Для нового адаптера определяйте семантику сырого времени по MIB или
+документации оборудования для конкретного семейства и прошивки. Используйте
+встроенное в событие смещение, если формат его содержит. Для локального
+времени применяйте настройки OLT, подходящие для даты события. При нулевой,
+невалидной или неоднозначной дате, недоступных настройках или известной смене
+зоны без истории возвращайте `last_offline_at: null` вместе с остальными
+данными ONU. Ошибка чтения вспомогательных настроек часов обрабатывается
+внутри адаптера как недоступное смещение. Определяйте смещение по данным
+оборудования конкретного вендора. `OLT_TIMEZONE` используется в прежнем
+расчёте uptime.
+
+API формирует `X-Observed-At` после возврата результата сервиса, включая
+успешный CLI fallback, и до записи в Redis. При попадании в кеш используется
+сохранённая метка опроса. Для NetBox эта метка становится полем
+`observed_at`, исходный `last_offline` становится `last_offline_raw`,
+а `last_offline_at` передаётся как есть, включая `null`.
+
 ## How CLI Works
 
 `ZTECLITransport`:
@@ -230,14 +278,23 @@ Redis cache keys включают:
 - endpoint type
 - vendor
 - `olt_ip`
-- `board_id`
-- `pon_id`
+- `board_id` и `pon_id` или `port`, в зависимости от endpoint
 - `onu_id`, если применимо
 - `access` для `/onucli`
 
 Параметр `nocache=true`:
 - пропускает чтение из кеша;
-- но после запроса значение все равно обновляется в кеше.
+- обновляет кеш ответа после успешного опроса.
+
+Запись `/onup` содержит `data` (тело ответа) и `observed_at` (метку)
+в одном JSON-объекте. Сохраняйте его одним Redis `SET` с общим
+`CACHE_TTL_ONU`, чтобы параллельные опросы сохраняли согласованные пары.
+Старая запись без метки считается промахом. При ошибке опроса сохраняется
+предыдущая успешная запись, а ответ с ошибкой уходит без `X-Observed-At`.
+
+Настройки часов ZTE кешируются отдельно по вендору и IP OLT на 5 минут.
+`nocache=true` относится к ответу ONU и допускает переиспользование
+настроек часов из этого кеша.
 
 ## Debug and Observability
 
@@ -294,7 +351,17 @@ Redis cache keys включают:
 2. реализовать adapter по `VendorProvider`
 3. задать `vendor_tags`
 4. подключить в `VendorRegistry`
-5. добавить тесты
+5. проверить контракт `/onup` для основного опроса и CLI fallback, если он предусмотрен
+6. добавить тесты на форматы времени конкретного оборудования, сохранение
+   `last_offline` и `null` при невозможности определить время события
+
+`tests/test_onup_event_time.py` показывает сквозные проверки заголовка для
+свежего опроса, CLI fallback, попадания в кеш, старой записи без метки,
+`nocache=true` и ошибки обновления.
+Для адаптеров, читающих настройки часов, используйте сохранённые ответы
+оборудования. Проверьте два OLT с разными смещениями и повторный опрос ONU
+одного OLT в пределах TTL. Если адаптер поддерживает сезонные правила,
+проверьте пропущенный и повторившийся локальный час.
 
 ### Добавление нового inventory source
 

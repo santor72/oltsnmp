@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from app.models import OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUPortInfo, ONUQuery, ONUPortQuery
 
 
 class VendorProvider(Protocol):
@@ -16,7 +16,9 @@ class VendorProvider(Protocol):
 
     async def get_onu(self, query: ONUQuery) -> ONUCustomerInfo: ...
 
-    async def get_onup(self, query: ONUPortQuery) -> ONUCustomerInfo: ...
+    async def get_onup(self, query: ONUPortQuery) -> ONUPortInfo: ...
+
+    async def get_onup_cli_fallback(self, query: ONUPortQuery, access: str) -> ONUPortInfo: ...
 
     async def get_onu_debug(self, query: ONUPortQuery) -> ONUDebugInfo: ...
 

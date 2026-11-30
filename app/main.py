@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Response
@@ -14,11 +15,12 @@ from app.inventory.chain import InventoryChain
 from app.inventory.netbox import NetBoxInventory
 from app.inventory.snmp_platform import SNMPPlatformInventory
 from app.inventory.zabbix import ZabbixInventory
-from app.models import CacheInvalidateResult, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import CacheInvalidateResult, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUPortInfo, ONUQuery, ONUPortQuery
 from app.services.onu_service import OnuService
 from app.snmp_client import SNMPClient
 from app.vendors.zte.adapter import ZTEAdapter
 from app.vendors.zte.cli_transport import ZTECLITransport
+from app.vendors.zte.clock import ZTEClock
 
 
 app = FastAPI(title="ZTE OLT ONU Detail API", version="0.1.0")
@@ -48,7 +50,12 @@ def _build_dependencies() -> tuple[object, object, object, object]:
         db=settings.redis_db,
         prefix=settings.redis_prefix,
     )
-    zte_adapter = ZTEAdapter(snmp_client, settings.olt_timezone, cli_transport=zte_cli_transport)
+    zte_adapter = ZTEAdapter(
+        snmp_client,
+        settings.olt_timezone,
+        cli_transport=zte_cli_transport,
+        clock=ZTEClock(snmp_client, cache_client),
+    )
     registry = VendorRegistry([zte_adapter], default_vendor=settings.default_vendor)
     inventory_providers = []
     if settings.netbox_url and settings.netbox_token:
@@ -216,7 +223,20 @@ async def get_onu(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.get("/onup", response_model=ONUCustomerInfo)
+@app.get(
+    "/onup",
+    response_model=ONUPortInfo,
+    responses={
+        200: {
+            "headers": {
+                "X-Observed-At": {
+                    "description": "Time the ONU poll completed, in UTC. Cached responses retain the original value.",
+                    "schema": {"type": "string", "format": "date-time", "example": "2026-11-30T20:05:33Z"},
+                }
+            }
+        }
+    },
+)
 async def get_onup(
     response: Response,
     olt_ip: str = Query(..., description="OLT IP address"),
@@ -225,7 +245,7 @@ async def get_onup(
     nocache: bool = Query(False, description="Bypass cache read and refresh cached value"),
     debug: bool = Query(False, description="Include vendor resolution debug headers"),
     vendor: str | None = Query(None, description="Equipment vendor override"),
-) -> ONUCustomerInfo:
+) -> ONUPortInfo:
     try:
         settings, service, cache, resolver = _build_dependencies()
         resolution = await resolver.resolve_details(olt_ip, vendor)
@@ -234,11 +254,20 @@ async def get_onup(
         cache_key = cache.key("onup", resolved_vendor, olt_ip, port, onu_id)
         if not nocache:
             cached = await _cache_get(cache, cache_key)
-            if cached is not None:
-                return ONUCustomerInfo.model_validate(cached)
+            if isinstance(cached, dict):
+                observed_at = cached.get("observed_at")
+                data = cached.get("data")
+                if isinstance(observed_at, str) and observed_at and isinstance(data, dict):
+                    result = ONUPortInfo.model_validate(data)
+                    response.headers["X-Observed-At"] = observed_at
+                    return result
         query = ONUPortQuery(olt_ip=olt_ip, port=port, onu_id=onu_id)
         result = await service.get_onup(query, vendor=resolved_vendor)
-        await _cache_set(cache, cache_key, result.model_dump(), settings.cache_ttl_onu)
+        observed_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        await _cache_set(
+            cache, cache_key, {"observed_at": observed_at, "data": result.model_dump()}, settings.cache_ttl_onu
+        )
+        response.headers["X-Observed-At"] = observed_at
         return result
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

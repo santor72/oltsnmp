@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Callable
 
-from app.models import OLTPortInfo, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugCLIOutput, ONUDebugInfo, ONUDebugOIDOutput, ONUInfoPerBoard, ONUQuery, ONUPortQuery
+from app.models import OLTPortInfo, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugCLIOutput, ONUDebugInfo, ONUDebugOIDOutput, ONUInfoPerBoard, ONUPortInfo, ONUQuery, ONUPortQuery
 from app.snmp_client import SNMPClient
 from app.transformers import (
+    DATE_TIME_FORMAT,
     convert_byte_array_to_datetime,
     convert_olt_rx_power,
     convert_power,
@@ -20,6 +21,7 @@ from app.transformers import (
 )
 from app.vendors.zte.cli_parser import parse_onu_cli_outputs
 from app.vendors.zte.cli_transport import ZTECLITransport
+from app.vendors.zte.clock import ZTEClock, decode_event_time
 from app.vendors.zte.oid import (
     BASE_OID_1,
     BASE_OID_2,
@@ -58,10 +60,18 @@ class ZTEAdapter:
     def vendor_tags(self) -> tuple[str, ...]:
         return ("zte", "zteolt-2.1")
 
-    def __init__(self, snmp_client: SNMPClient, olt_timezone: str, cli_transport: object | None = None) -> None:
+    def __init__(
+        self,
+        snmp_client: SNMPClient,
+        olt_timezone: str,
+        cli_transport: object | None = None,
+        *,
+        clock: ZTEClock | None = None,
+    ) -> None:
         self.snmp_client = snmp_client
         self.olt_timezone = olt_timezone
         self.cli_transport = cli_transport
+        self.clock = clock if clock is not None else ZTEClock(snmp_client)
 
     @property
     def default_cli_fallback_access(self) -> str:
@@ -150,14 +160,24 @@ class ZTEAdapter:
         )
         return detail
 
-    async def get_onup(self, query: ONUPortQuery) -> ONUCustomerInfo:
-        detail, _ = await self._get_onup_detail(query)
-        return detail
+    async def get_onup(self, query: ONUPortQuery) -> ONUPortInfo:
+        detail, _, event = await self._get_onup_detail(query)
+        last_offline_at = await self.clock.event_time(query.olt_ip, event)
+        return ONUPortInfo(**detail.model_dump(), last_offline_at=last_offline_at)
+
+    async def get_onup_cli_fallback(self, query: ONUPortQuery, access: str) -> ONUPortInfo:
+        detail = await self.get_onup_cli(query, access)
+        try:
+            event = datetime.strptime(detail.last_offline, DATE_TIME_FORMAT)
+        except ValueError:
+            event = None
+        last_offline_at = await self.clock.event_time(query.olt_ip, event)
+        return ONUPortInfo(**detail.model_dump(), last_offline_at=last_offline_at)
 
     async def get_onu_debug(self, query: ONUPortQuery) -> ONUDebugInfo:
         if self.cli_transport is None:
             raise RuntimeError("CLI client is not configured")
-        detail, snmp_oids = await self._get_onup_detail(query, debug=True)
+        detail, snmp_oids, _ = await self._get_onup_detail(query)
         port_spec = parse_onup_port(query.port)
         onu_interface = f"gpon-onu_{port_spec.shelf_id}/{port_spec.slot_id}/{port_spec.port_id}:{query.onu_id}"
         commands = [
@@ -314,7 +334,9 @@ class ZTEAdapter:
             model_output=outputs[commands[5]],
         )
 
-    async def _get_onup_detail(self, query: ONUPortQuery, debug: bool = False) -> tuple[ONUCustomerInfo, list[tuple[str, str]]]:
+    async def _get_onup_detail(
+        self, query: ONUPortQuery
+    ) -> tuple[ONUCustomerInfo, list[tuple[str, str]], datetime | None]:
         port_spec = parse_onup_port(query.port)
         oids = generate_onup_oids(port_spec.port_type, port_spec.shelf_id, port_spec.slot_id, port_spec.port_id)
         name_oid = f"{BASE_OID_1}{oids.onu_id_name_oid}.{query.onu_id}"
@@ -358,13 +380,16 @@ class ZTEAdapter:
         )
         detail.status = await self._onup_fetch_number(query, "status", f"{BASE_OID_1}{oids.onu_status_oid}.{query.onu_id}", extract_status)
         detail.description = await self._onup_fetch_string(query, "description", f"{BASE_OID_1}{oids.onu_description_oid}.{query.onu_id}")
-        detail.last_online = await self._onup_fetch_optional_datetime(query, "last_online", f"{BASE_OID_1}{oids.onu_last_online_oid}.{query.onu_id}")
-        detail.last_offline = await self._onup_fetch_optional_datetime(query, "last_offline", f"{BASE_OID_1}{oids.onu_last_offline_oid}.{query.onu_id}")
+        online_raw = await self._onup_get_raw(query, "last_online", f"{BASE_OID_1}{oids.onu_last_online_oid}.{query.onu_id}")
+        offline_raw = await self._onup_get_raw(query, "last_offline", f"{BASE_OID_1}{oids.onu_last_offline_oid}.{query.onu_id}")
+        event = decode_event_time(_normalize_snmp_value(offline_raw))
+        detail.last_online = self._format_optional_datetime(online_raw)
+        detail.last_offline = self._format_optional_datetime(offline_raw)
         detail.uptime = get_uptime_duration(detail.last_online, self.olt_timezone)
         detail.last_down_time_duration = get_last_down_duration(detail.last_offline, detail.last_online)
         detail.offline_reason = await self._onup_fetch_number(query, "offline_reason", f"{BASE_OID_1}{oids.onu_last_offline_reason_oid}.{query.onu_id}", extract_last_offline_reason)
         detail.gpon_optical_distance = await self._onup_fetch_number(query, "gpon_optical_distance", f"{BASE_OID_1}{oids.onu_gpon_optical_distance_oid}.{query.onu_id}", extract_gpon_optical_distance)
-        return detail, snmp_oids
+        return detail, snmp_oids, event
 
     async def _onup_get_raw(self, query: ONUPortQuery, field: str, oid: str) -> object:
         try:
@@ -426,8 +451,8 @@ class ZTEAdapter:
                 f"onup {field} conversion failed for port={query.port} oid={oid} raw={raw_value!r}: {exc}"
             ) from exc
 
-    async def _onup_fetch_optional_datetime(self, query: ONUPortQuery, field: str, oid: str) -> str:
-        raw_value = await self._onup_get_raw(query, field, oid)
+    @staticmethod
+    def _format_optional_datetime(raw_value: object) -> str:
         raw_text = repr(raw_value)
         if "NoSuchInstance" in raw_text or "NoSuchObject" in raw_text:
             return ""

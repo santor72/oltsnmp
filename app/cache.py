@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 
 class CacheClient:
@@ -43,6 +43,23 @@ class CacheClient:
         if not self.enabled():
             return
         await self._get_client().set(key, json.dumps(value), ex=ttl_seconds)
+
+    async def update_json(self, key: str, update: Callable[[Any], Any]) -> Any:
+        """Atomically update a persistent JSON record using its current value."""
+        from redis.exceptions import WatchError
+
+        async with self._get_client().pipeline() as pipeline:
+            while True:
+                try:
+                    await pipeline.watch(key)
+                    raw = await pipeline.get(key)
+                    value = update(json.loads(raw) if raw is not None else None)
+                    pipeline.multi()
+                    pipeline.set(key, json.dumps(value))
+                    await pipeline.execute()
+                    return value
+                except WatchError:
+                    continue
 
     async def delete(self, key: str) -> int:
         if not self.enabled():
