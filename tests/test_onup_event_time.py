@@ -13,7 +13,7 @@ from app.cache import CacheClient
 from app.config import Settings
 from app.main import app
 from app.vendors.zte.clock import CLOCK_CACHE_TTL, CLOCK_OIDS
-from test_service import FakeCLIClient, FakeSNMPDetailClient
+from test_service import FakeCLIClient, FakeSNMPDetailClient, FakeSNMPWalkClient
 
 
 CONTROL_EVENT = bytes.fromhex("07 EA 0B 1E 17 04 33 00")
@@ -286,3 +286,52 @@ class ONUPortEventTimeTest(unittest.TestCase):
         self.assertNotIn("X-Observed-At", response.headers)
         self.assertNotIn("last_offline_at", response.json())
         self.assertEqual(self.snmp.clock_requests, [])
+
+
+class ONUListObservationTest(unittest.TestCase):
+    def test_onus_new_observation_survives_cache_and_failed_refresh(self):
+        snmp = FakeSNMPWalkClient()
+        cache = MemoryCache()
+        params = {key: QUERY[key] for key in ("vendor", "olt_ip", "port")}
+        key = cache.key("onus-new", params["vendor"], params["olt_ip"], params["port"])
+        cache.entries[key] = (300, [])
+        first_observation = datetime(2026, 11, 30, 20, 5, 33, 456789, tzinfo=UTC)
+        next_observation = datetime(2026, 11, 30, 20, 6, 10, tzinfo=UTC)
+        with (
+            patch("app.main.SNMPClient", return_value=snmp),
+            patch("app.main.CacheClient", return_value=cache),
+            patch("app.main.get_settings", return_value=Settings(snmp_community="test")),
+            patch("app.main.datetime", wraps=datetime) as server_clock,
+            TestClient(app) as client,
+        ):
+            server_clock.now.return_value = first_observation
+            fresh = client.get("/onus-new", params=params)
+            self.assertEqual(fresh.status_code, 200, fresh.text)
+            self.assertEqual(fresh.headers["X-Observed-At"], "2026-11-30T20:05:33Z")
+            self.assertEqual([row["onu_id"] for row in fresh.json()], [1, 2])
+            self.assertEqual(cache.entries[key], (300, {"observed_at": fresh.headers["X-Observed-At"], "data": fresh.json()}))
+
+            cache.elapsed = 37
+            server_clock.now.return_value = next_observation
+            with patch.object(snmp, "walk", side_effect=RuntimeError("SNMP failed")):
+                cached = client.get("/onus-new", params=params)
+                self.assertEqual(cached.status_code, 200, cached.text)
+                self.assertEqual(cached.json(), fresh.json())
+                self.assertEqual(cached.headers["X-Observed-At"], fresh.headers["X-Observed-At"])
+
+                previous = cache.entries[key]
+                failed = client.get("/onus-new", params=params | {"nocache": True})
+                self.assertEqual(failed.status_code, 500)
+                self.assertNotIn("X-Observed-At", failed.headers)
+                self.assertEqual(cache.entries[key], previous)
+
+            with patch.object(snmp, "walk", return_value=[]):
+                refreshed = client.get("/onus-new", params=params | {"nocache": True})
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            self.assertEqual(refreshed.json(), [])
+            self.assertEqual(refreshed.headers["X-Observed-At"], "2026-11-30T20:06:10Z")
+            self.assertEqual(cache.entries[key], (337, {"observed_at": refreshed.headers["X-Observed-At"], "data": []}))
+            self.assertEqual(server_clock.now.call_count, 2)
+
+            headers = client.get("/openapi.json").json()["paths"]["/onus-new"]["get"]["responses"]["200"]["headers"]
+            self.assertEqual(headers["X-Observed-At"]["schema"]["format"], "date-time")

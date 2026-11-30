@@ -31,7 +31,7 @@
   - `/cache/clear`
 - Redis cache
 - CLI fallback из `/onu` и `/onup` при SNMP timeout
-- `last_offline_at` в JSON и заголовок `X-Observed-At` в ответах `/onup`
+- `last_offline_at` в JSON `/onup` и заголовок `X-Observed-At` в ответах `/onup` и `/onus-new`
 - Debug headers по vendor resolution
 
 ## Important Architectural Rules
@@ -241,8 +241,9 @@ Debug информация уходит в response headers:
 `VendorProvider.get_onup()` и `VendorProvider.get_onup_cli_fallback()`
 возвращают `ONUPortInfo`. Сервис вызывает метод fallback при таймауте
 основного SNMP-опроса. Прямой вызов `/onucli` использует `get_onup_cli()`
-и возвращает `ONUCLIInfo`. Контракт заголовка относится к успешным ответам
-`/onup` и действует независимо от `debug`.
+и возвращает `ONUCLIInfo`. Заголовок присутствует в успешных ответах
+`/onup` и `/onus-new` независимо от `debug`. Тело `/onus-new`
+остаётся массивом `ONUInfoPerBoard`, в том числе при пустом списке.
 
 Для нового адаптера определяйте семантику сырого времени по MIB или
 документации оборудования для конкретного семейства и прошивки. Используйте
@@ -286,9 +287,10 @@ Redis cache keys включают:
 - пропускает чтение из кеша;
 - обновляет кеш ответа после успешного опроса.
 
-Запись `/onup` содержит `data` (тело ответа) и `observed_at` (метку)
-в одном JSON-объекте. Сохраняйте его одним Redis `SET` с общим
-`CACHE_TTL_ONU`, чтобы параллельные опросы сохраняли согласованные пары.
+Записи `/onup` и `/onus-new` содержат `data` (тело ответа) и
+`observed_at` (метку) в одном JSON-объекте. Сохраняйте его одним Redis
+`SET` с TTL маршрута (`CACHE_TTL_ONU` или `CACHE_TTL_ONUS_NEW`),
+чтобы параллельные опросы сохраняли согласованные пары.
 Старая запись без метки считается промахом. При ошибке опроса сохраняется
 предыдущая успешная запись, а ответ с ошибкой уходит без `X-Observed-At`.
 

@@ -25,6 +25,16 @@ from app.vendors.zte.clock import ZTEClock
 
 app = FastAPI(title="ZTE OLT ONU Detail API", version="0.1.0")
 ONU_INFO_LIST_ADAPTER = TypeAdapter(list[ONUInfoPerBoard])
+OBSERVED_AT_RESPONSE = {
+    200: {
+        "headers": {
+            "X-Observed-At": {
+                "description": "Time the poll completed, in UTC. Cached responses retain the original value.",
+                "schema": {"type": "string", "format": "date-time", "example": "2026-11-30T20:05:33Z"},
+            }
+        }
+    }
+}
 
 
 def _build_dependencies() -> tuple[object, object, object, object]:
@@ -116,6 +126,15 @@ async def _cache_set(cache: CacheClient, key: str, value: object, ttl_seconds: i
         await cache.set_json(key, value, ttl_seconds)
     except Exception:
         return
+
+
+async def _cache_get_observed(cache: CacheClient, key: str) -> tuple[str, object] | None:
+    cached = await _cache_get(cache, key)
+    if isinstance(cached, dict):
+        observed_at = cached.get("observed_at")
+        if isinstance(observed_at, str) and observed_at:
+            return observed_at, cached.get("data")
+    return None
 
 
 def _normalize_onudebug_cached_value(cached: object) -> object:
@@ -223,20 +242,7 @@ async def get_onu(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.get(
-    "/onup",
-    response_model=ONUPortInfo,
-    responses={
-        200: {
-            "headers": {
-                "X-Observed-At": {
-                    "description": "Time the ONU poll completed, in UTC. Cached responses retain the original value.",
-                    "schema": {"type": "string", "format": "date-time", "example": "2026-11-30T20:05:33Z"},
-                }
-            }
-        }
-    },
-)
+@app.get("/onup", response_model=ONUPortInfo, responses=OBSERVED_AT_RESPONSE)
 async def get_onup(
     response: Response,
     olt_ip: str = Query(..., description="OLT IP address"),
@@ -253,14 +259,12 @@ async def get_onup(
         _apply_vendor_debug_headers(response, debug, resolution)
         cache_key = cache.key("onup", resolved_vendor, olt_ip, port, onu_id)
         if not nocache:
-            cached = await _cache_get(cache, cache_key)
-            if isinstance(cached, dict):
-                observed_at = cached.get("observed_at")
-                data = cached.get("data")
-                if isinstance(observed_at, str) and observed_at and isinstance(data, dict):
-                    result = ONUPortInfo.model_validate(data)
-                    response.headers["X-Observed-At"] = observed_at
-                    return result
+            cached = await _cache_get_observed(cache, cache_key)
+            if cached is not None and isinstance(cached[1], dict):
+                observed_at, data = cached
+                result = ONUPortInfo.model_validate(data)
+                response.headers["X-Observed-At"] = observed_at
+                return result
         query = ONUPortQuery(olt_ip=olt_ip, port=port, onu_id=onu_id)
         result = await service.get_onup(query, vendor=resolved_vendor)
         observed_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -365,7 +369,7 @@ async def get_onus(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.get("/onus-new", response_model=list[ONUInfoPerBoard])
+@app.get("/onus-new", response_model=list[ONUInfoPerBoard], responses=OBSERVED_AT_RESPONSE)
 async def get_onus_new(
     response: Response,
     olt_ip: str = Query(..., description="OLT IP address"),
@@ -381,11 +385,21 @@ async def get_onus_new(
         _apply_vendor_debug_headers(response, debug, resolution)
         cache_key = cache.key("onus-new", resolved_vendor, olt_ip, port)
         if not nocache:
-            cached = await _cache_get(cache, cache_key)
-            if cached is not None:
-                return ONU_INFO_LIST_ADAPTER.validate_python(cached)
+            cached = await _cache_get_observed(cache, cache_key)
+            if cached is not None and isinstance(cached[1], list):
+                observed_at, data = cached
+                result = ONU_INFO_LIST_ADAPTER.validate_python(data)
+                response.headers["X-Observed-At"] = observed_at
+                return result
         result = await service.get_onus_new(olt_ip=olt_ip, port=port, vendor=resolved_vendor)
-        await _cache_set(cache, cache_key, [item.model_dump() for item in result], settings.cache_ttl_onus_new)
+        observed_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        await _cache_set(
+            cache,
+            cache_key,
+            {"observed_at": observed_at, "data": [item.model_dump() for item in result]},
+            settings.cache_ttl_onus_new,
+        )
+        response.headers["X-Observed-At"] = observed_at
         return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
