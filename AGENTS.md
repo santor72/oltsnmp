@@ -16,6 +16,7 @@
 Сейчас реализовано:
 - vendor adapter: только `ZTEAdapter`
 - inventory providers:
+  - `NetBoxInventory`
   - `ZabbixInventory`
   - `SNMPPlatformInventory`
   - `InventoryChain`
@@ -100,6 +101,7 @@
 
 - `app/inventory/provider.py`
 - `app/inventory/chain.py`
+- `app/inventory/netbox.py`
 - `app/inventory/zabbix.py`
 - `app/inventory/snmp_platform.py`
 
@@ -121,6 +123,7 @@
 - `tests/test_oid.py`
 - `tests/test_cli_parser.py`
 - `tests/test_vendor_resolver.py`
+- `tests/test_netbox_inventory.py`
 - `tests/test_zabbix_inventory.py`
 - `tests/test_snmp_platform_inventory.py`
 - `tests/test_inventory_chain.py`
@@ -135,9 +138,10 @@
 Если `vendor` не передан:
 - `VendorResolver` вызывает `InventoryChain`
 - порядок сейчас такой:
-  1. `ZabbixInventory`
-  2. `SNMPPlatformInventory`
-- если оба не дали match:
+  1. `NetBoxInventory` (при наличии `NETBOX_URL` и `NETBOX_TOKEN`)
+  2. `ZabbixInventory` (при наличии `ZABBIX_URL` и `ZABBIX_TOKEN`)
+  3. `SNMPPlatformInventory`
+- если ни один провайдер не дал match:
   - используется `DEFAULT_VENDOR`
 
 Debug информация уходит в response headers:
@@ -146,6 +150,12 @@ Debug информация уходит в response headers:
 - `X-Vendor-Source`
 
 А при `DEBUG=1` также пишется в container logs.
+
+## How NetBox Inventory Works
+
+`NetBoxInventory` ищет IP OLT в IPAM и следует привязке адреса к интерфейсу устройства. Если найдено ровно одно устройство, производитель из `device_type.manufacturer` сопоставляется с `VendorRegistry`. При успешном матче `device_type.model` доступен в `X-Vendor-Debug` как `olt_model`.
+
+`NETBOX_TIMEOUT` задаёт общий лимит времени поиска. При отсутствии матча, неоднозначном IP, ошибке API или таймауте `InventoryChain` пробует следующий источник.
 
 ## How Zabbix Inventory Works
 
@@ -329,6 +339,7 @@ docker compose up -d
 - `textfsm`
 - `redis`
 - `zabbix-utils`
+- `httpx`
 
 ## Good Next Steps
 

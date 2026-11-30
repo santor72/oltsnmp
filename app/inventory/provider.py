@@ -13,6 +13,7 @@ class InventoryLookupResult:
     lookup_value: str | None = None
     oid: str | None = None
     note: str = ""
+    olt_model: str | None = None
 
 
 class InventoryProvider(Protocol):

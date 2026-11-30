@@ -9,7 +9,7 @@ Python/FastAPI сервис для опроса OLT и ONU. Исходно бы�
 - получать данные по CLI через SSH или Telnet;
 - делать fallback на CLI в `/onu`, если SNMP вернул timeout;
 - кешировать ответы в Redis;
-- определять vendor по явному параметру, через Zabbix или через SNMP `sysObjectID`.
+- определять vendor по явному параметру, через NetBox, Zabbix или SNMP `sysObjectID`.
 
 ## Endpoints
 
@@ -175,11 +175,18 @@ curl -X DELETE "http://127.0.0.1:8000/cache/clear"
 
 Если `vendor` не передан явно, используется следующая цепочка:
 
-1. `ZabbixInventory`
-2. `SNMPPlatformInventory`
-3. `DEFAULT_VENDOR`
+1. `NetBoxInventory`
+2. `ZabbixInventory`
+3. `SNMPPlatformInventory`
+4. `DEFAULT_VENDOR`
 
-### 1. ZabbixInventory
+### 1. NetBoxInventory
+
+Если заданы `NETBOX_URL` и `NETBOX_TOKEN`, сервис ищет `olt_ip` в IPAM NetBox и находит устройство по привязке IP к его интерфейсу. Производитель из `device_type.manufacturer` сопоставляется с `VendorRegistry` по slug или имени. Модель из `device_type.model` доступна в поле `olt_model` заголовка `X-Vendor-Debug` при успешном выборе адаптера через NetBox и `debug=true`.
+
+При отсутствии совпадения, нескольких устройствах с одним IP, неподдерживаемом производителе, ошибке API или таймауте поиск продолжается в Zabbix. Токену нужны права на чтение IP-адресов и устройств.
+
+### 2. ZabbixInventory
 
 Если заданы `ZABBIX_URL` и `ZABBIX_TOKEN`, сервис:
 - ищет хост по `olt_ip` через `hostinterface.get`;
@@ -188,16 +195,16 @@ curl -X DELETE "http://127.0.0.1:8000/cache/clear"
 - ищет тег `vendor`;
 - прогоняет значение через `VendorRegistry`.
 
-### 2. SNMPPlatformInventory
+### 3. SNMPPlatformInventory
 
-Если Zabbix не дал результата:
+Если NetBox и Zabbix не дали результата:
 - сервис опрашивает `.1.3.6.1.2.1.1.2.0`;
 - получает `sysObjectID`;
 - ищет его в `data/platforms.csv`;
 - если строка найдена, сначала пробует определить vendor по `full_name`, затем по `vendor`;
 - значения из CSV нормализуются в lower case.
 
-### 3. DEFAULT_VENDOR
+### 4. DEFAULT_VENDOR
 
 Если inventory ничего не нашел, используется `DEFAULT_VENDOR`.
 
@@ -281,6 +288,11 @@ Redis:
 - `CACHE_TTL_ONUS_NEW=300`
 - `CACHE_TTL_ONUCLI=60`
 
+NetBox:
+- `NETBOX_URL` — базовый URL NetBox, например `https://netbox.example.org`
+- `NETBOX_TOKEN` — API-токен NetBox v1 или v2
+- `NETBOX_TIMEOUT=5` — общий лимит времени поиска в секундах
+
 Zabbix:
 - `ZABBIX_URL`
 - `ZABBIX_TOKEN`
@@ -347,6 +359,7 @@ python_fastapi/
       provider.py
       snmp_platform.py
       zabbix.py
+      netbox.py
     services/
       onu_service.py
     vendors/zte/
@@ -405,6 +418,7 @@ python_fastapi/
 Отвечает за auto-detect vendor.
 
 Сейчас есть:
+- `NetBoxInventory`
 - `ZabbixInventory`
 - `SNMPPlatformInventory`
 - `InventoryChain`
@@ -445,6 +459,7 @@ python3 -m py_compile app/core/*.py app/services/*.py app/vendors/zte/*.py app/i
 - сервисный слой;
 - TextFSM parser;
 - `VendorResolver`;
+- `NetBoxInventory`;
 - `ZabbixInventory`;
 - `SNMPPlatformInventory`;
 - `InventoryChain`.
@@ -458,6 +473,7 @@ python3 -m py_compile app/core/*.py app/services/*.py app/vendors/zte/*.py app/i
 - `textfsm`
 - `redis`
 - `zabbix-utils`
+- `httpx`
 
 ## Current Limitations
 

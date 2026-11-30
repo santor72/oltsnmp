@@ -31,6 +31,9 @@ class Settings:
     zabbix_token: str = ""
     zabbix_timeout: float = 5.0
     debug: bool = False
+    netbox_url: str = ""
+    netbox_token: str = ""
+    netbox_timeout: float = 5.0
 
 
 def get_settings() -> Settings:
@@ -60,6 +63,9 @@ def get_settings() -> Settings:
         cache_ttl_onus_new=int(os.getenv("CACHE_TTL_ONUS_NEW", "300")),
         cache_ttl_onucli=int(os.getenv("CACHE_TTL_ONUCLI", "60")),
         default_vendor=os.getenv("DEFAULT_VENDOR", "zte").strip() or "zte",
+        netbox_url=os.getenv("NETBOX_URL", "").strip(),
+        netbox_token=os.getenv("NETBOX_TOKEN", "").strip(),
+        netbox_timeout=float(os.getenv("NETBOX_TIMEOUT", "5")),
         zabbix_url=os.getenv("ZABBIX_URL", "").strip(),
         zabbix_token=os.getenv("ZABBIX_TOKEN", "").strip(),
         zabbix_timeout=float(os.getenv("ZABBIX_TIMEOUT", "5")),

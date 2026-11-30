@@ -18,9 +18,13 @@ class VendorResolution:
     inventory_lookup_value: str | None = None
     inventory_oid: str | None = None
     note: str = ""
+    olt_model: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        details = asdict(self)
+        if self.olt_model is None:
+            details.pop("olt_model")
+        return details
 
 
 class VendorResolver:
@@ -61,6 +65,7 @@ class VendorResolver:
                     inventory_lookup_value=lookup.lookup_value,
                     inventory_oid=lookup.oid,
                     note=lookup.note,
+                    olt_model=lookup.olt_model,
                 )
 
             default_vendor = self.registry.get(self.default_vendor).vendor

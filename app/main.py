@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.core.registry import VendorRegistry
 from app.core.vendor_resolver import VendorResolver
 from app.inventory.chain import InventoryChain
+from app.inventory.netbox import NetBoxInventory
 from app.inventory.snmp_platform import SNMPPlatformInventory
 from app.inventory.zabbix import ZabbixInventory
 from app.models import CacheInvalidateResult, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUQuery, ONUPortQuery
@@ -50,6 +51,16 @@ def _build_dependencies() -> tuple[object, object, object, object]:
     zte_adapter = ZTEAdapter(snmp_client, settings.olt_timezone, cli_transport=zte_cli_transport)
     registry = VendorRegistry([zte_adapter], default_vendor=settings.default_vendor)
     inventory_providers = []
+    if settings.netbox_url and settings.netbox_token:
+        inventory_providers.append(
+            NetBoxInventory(
+                registry=registry,
+                netbox_url=settings.netbox_url,
+                netbox_token=settings.netbox_token,
+                timeout=settings.netbox_timeout,
+                debug=settings.debug,
+            )
+        )
     if settings.zabbix_url and settings.zabbix_token:
         inventory_providers.append(
             ZabbixInventory(
