@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 
 class SNMPClient:
-    def __init__(self, community: str, port: int, timeout: float, retries: int) -> None:
+    def __init__(
+        self, community: str, port: int, timeout: float, retries: int,
+        community_provider: Callable[[str], Awaitable[str]] | None = None,
+    ) -> None:
         self.community = community
+        self.community_provider = community_provider
         self.port = port
         self.timeout = timeout
         self.retries = retries
@@ -37,6 +42,7 @@ class SNMPClient:
         }
 
     async def get(self, host: str, oid: str) -> object:
+        community = await self.community_provider(host) if self.community_provider else self.community
         api = self._hlapi()
         target = await api["UdpTransportTarget"].create(
             (host, self.port),
@@ -46,7 +52,7 @@ class SNMPClient:
 
         error_indication, error_status, error_index, var_binds = await api["get_cmd"](
             api["SnmpEngine"](),
-            api["CommunityData"](self.community, mpModel=1),
+            api["CommunityData"](community, mpModel=1),
             target,
             api["ContextData"](),
             api["ObjectType"](api["ObjectIdentity"](oid.lstrip("."))),
@@ -61,6 +67,7 @@ class SNMPClient:
         return var_binds[0][1]
 
     async def get_many(self, host: str, oids: list[str]) -> list[object]:
+        community = await self.community_provider(host) if self.community_provider else self.community
         api = self._hlapi()
         target = await api["UdpTransportTarget"].create(
             (host, self.port),
@@ -71,7 +78,7 @@ class SNMPClient:
         object_types = [api["ObjectType"](api["ObjectIdentity"](oid.lstrip("."))) for oid in oids]
         error_indication, error_status, error_index, var_binds = await api["get_cmd"](
             api["SnmpEngine"](),
-            api["CommunityData"](self.community, mpModel=1),
+            api["CommunityData"](community, mpModel=1),
             target,
             api["ContextData"](),
             *object_types,
@@ -86,6 +93,7 @@ class SNMPClient:
         return [var_bind[1] for var_bind in var_binds]
 
     async def walk(self, host: str, oid: str) -> list[tuple[str, object]]:
+        community = await self.community_provider(host) if self.community_provider else self.community
         api = self._hlapi()
         from pysnmp.proto.rfc1905 import EndOfMibView
 
@@ -102,7 +110,7 @@ class SNMPClient:
         while True:
             error_indication, error_status, error_index, var_binds = await api["bulk_cmd"](
                 api["SnmpEngine"](),
-                api["CommunityData"](self.community, mpModel=1),
+                api["CommunityData"](community, mpModel=1),
                 target,
                 api["ContextData"](),
                 0,

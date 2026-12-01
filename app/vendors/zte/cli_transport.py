@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
+
+
+from app.core.credentials import CLICredentials
 
 
 class ZTECLITransport:
@@ -17,19 +21,13 @@ class ZTECLITransport:
         ssh_port: int,
         telnet_port: int,
         timeout: float,
+        credentials_provider: Callable[[str], Awaitable[CLICredentials]] | None = None,
     ) -> None:
-        self.username = username
-        self.password = password
-        self.secret = secret
+        self.credentials = CLICredentials(username, password, secret)
+        self.credentials_provider = credentials_provider
         self.ssh_port = ssh_port
         self.telnet_port = telnet_port
         self.timeout = timeout
-
-    def _validate(self) -> None:
-        if not self.username:
-            raise RuntimeError("CLI_USERNAME environment variable is required for CLI endpoint")
-        if not self.password:
-            raise RuntimeError("CLI_PASSWORD environment variable is required for CLI endpoint")
 
     def _connect_handler(self) -> Any:
         try:
@@ -39,10 +37,13 @@ class ZTECLITransport:
         return ConnectHandler
 
     async def run_commands(self, host: str, commands: list[str], access: str) -> dict[str, str]:
-        self._validate()
-        return await asyncio.to_thread(self._run_commands_sync, host, commands, access)
+        credentials = await self.credentials_provider(host) if self.credentials_provider else self.credentials
+        credentials.validate()
+        return await asyncio.to_thread(self._run_commands_sync, host, commands, access, credentials)
 
-    def _run_commands_sync(self, host: str, commands: list[str], access: str) -> dict[str, str]:
+    def _run_commands_sync(
+        self, host: str, commands: list[str], access: str, credentials: CLICredentials,
+    ) -> dict[str, str]:
         connect_handler = self._connect_handler()
         if access == "telnet":
             device_type = self.telnet_device_type
@@ -53,9 +54,9 @@ class ZTECLITransport:
         connection = connect_handler(
             device_type=device_type,
             host=host,
-            username=self.username,
-            password=self.password,
-            secret=self.secret or None,
+            username=credentials.username,
+            password=credentials.password,
+            secret=credentials.secret or None,
             port=port,
             timeout=self.timeout,
             conn_timeout=self.timeout,
@@ -64,7 +65,7 @@ class ZTECLITransport:
             fast_cli=False,
         )
         try:
-            if self.secret:
+            if credentials.secret:
                 connection.enable()
             return {
                 command: connection.send_command(command, expect_string=r"#", read_timeout=self.timeout * 4)

@@ -9,10 +9,12 @@ from pydantic import TypeAdapter
 
 from app.cache import CacheClient
 from app.config import get_settings
+from app.core.credentials import CLICredentials, EnvironmentCredentials
 from app.core.registry import VendorRegistry
 from app.core.vendor_resolver import VendorResolver
 from app.inventory.chain import InventoryChain
-from app.inventory.netbox import NetBoxInventory
+from app.inventory.netbox import NetBoxClient, NetBoxInventory
+from app.inventory.netbox_secrets import NetBoxCredentials
 from app.inventory.snmp_platform import SNMPPlatformInventory
 from app.inventory.zabbix import ZabbixInventory
 from app.models import CacheInvalidateResult, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUPortInfo, ONUQuery, ONUPortQuery
@@ -39,11 +41,24 @@ OBSERVED_AT_RESPONSE = {
 
 def _build_dependencies() -> tuple[object, object, object, object]:
     settings = get_settings()
+    netbox = (
+        NetBoxClient(settings.netbox_url, settings.netbox_token, settings.netbox_timeout)
+        if settings.netbox_url and settings.netbox_token else None
+    )
+    environment = EnvironmentCredentials(
+        settings.snmp_community,
+        CLICredentials(settings.cli_username, settings.cli_password, settings.cli_secret),
+    )
+    credentials: EnvironmentCredentials | NetBoxCredentials = environment
+    if netbox is not None and settings.netbox_secrets_enabled:
+        credentials = NetBoxCredentials(netbox, environment, settings.netbox_secrets_private_key_file)
+
     snmp_client = SNMPClient(
         community=settings.snmp_community,
         port=settings.snmp_port,
         timeout=settings.snmp_timeout,
         retries=settings.snmp_retries,
+        community_provider=credentials.get_snmp,
     )
     zte_cli_transport = ZTECLITransport(
         username=settings.cli_username,
@@ -52,6 +67,7 @@ def _build_dependencies() -> tuple[object, object, object, object]:
         ssh_port=settings.cli_ssh_port,
         telnet_port=settings.cli_telnet_port,
         timeout=settings.cli_timeout,
+        credentials_provider=credentials.get_cli,
     )
     cache_client = CacheClient(
         host=settings.redis_host,
@@ -68,13 +84,14 @@ def _build_dependencies() -> tuple[object, object, object, object]:
     )
     registry = VendorRegistry([zte_adapter], default_vendor=settings.default_vendor)
     inventory_providers = []
-    if settings.netbox_url and settings.netbox_token:
+    if netbox is not None:
         inventory_providers.append(
             NetBoxInventory(
                 registry=registry,
                 netbox_url=settings.netbox_url,
                 netbox_token=settings.netbox_token,
                 timeout=settings.netbox_timeout,
+                client=netbox,
                 debug=settings.debug,
             )
         )

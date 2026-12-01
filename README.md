@@ -311,8 +311,7 @@ CLI реализован только внутри vendor adapter для ZTE.
 
 ## Environment Variables
 
-Обязательные:
-- `SNMP_COMMUNITY`
+- `SNMP_COMMUNITY` — обязательна для SNMP-опроса через окружение
 
 Основные:
 - `SNMP_PORT=161`
@@ -343,7 +342,9 @@ Redis:
 NetBox:
 - `NETBOX_URL` — базовый URL NetBox, например `https://netbox.example.org`
 - `NETBOX_TOKEN` — API-токен NetBox v1 или v2
-- `NETBOX_TIMEOUT=5` — общий лимит времени поиска в секундах
+- `NETBOX_TIMEOUT=5` — лимит времени на поиск устройства и на каждый отдельный этап чтения профиля в секундах
+- `NETBOX_SECRETS_ENABLED=0` — выставьте `1`, чтобы включить профили доступа OLT
+- `NETBOX_SECRETS_PRIVATE_KEY_FILE` — путь к приватному PEM-ключу сервисной учётной записи
 
 Zabbix:
 - `ZABBIX_URL`
@@ -355,6 +356,19 @@ Debug:
 
 Полный пример есть в `.env.example`.
 
+## Профили доступа OLT в NetBox
+
+1. В настройке `PLUGINS_CONFIG["netbox_secrets"]["apps"]` добавьте `extras.tag` к существующим типам объектов.
+2. Создайте роли с точными slug `snmp_ro`, `snmp_rw`, `cli_login`, `cli_password`, `cli_enable`. Для опроса требуется `snmp_ro`. Для CLI требуются `cli_login` и `cli_password`. Запись `cli_enable` нужна только для групп, использующих `enable()`. Роль `snmp_rw` зарезервирована для будущих операций записи.
+3. Создайте тег с непустым slug вида `secrets-<имя>` для каждой группы. При создании секрета выберите тег в качестве **Assigned object** с типом `extras.tag`. На одну роль допускается одна запись на тег. Назначьте OLT один тег профиля.
+4. Для сервисной учётной записи настройте API-токен с доступом на чтение IPAM, устройств, тегов и нужных секретов. Активируйте её пользовательский ключ в плагине. Задайте `NETBOX_URL`, `NETBOX_TOKEN`, `NETBOX_SECRETS_ENABLED=1` и `NETBOX_SECRETS_PRIVATE_KEY_FILE`. В контейнере путь указывает на PEM-файл, смонтированный для чтения. Для Compose можно добавить в `app.volumes` запись вида `/secure/olt-netbox.pem:/run/secrets/olt-netbox.pem:ro`.
+
+Для зарегистрированного OLT сервис выбирает его тег профиля. При отсутствии тега используется `secrets-default`, если он создан в NetBox. При отсутствии обоих тегов, при неизвестном IP или отключённой интеграции, включая отсутствие URL или токена, используется окружение. Неоднозначный IP, несколько тегов профиля, ошибки NetBox и отсутствующий обязательный секрет приводят к ошибке соответствующего опроса.
+
+SNMP и CLI используют один профиль в пределах запроса. Следующий фактический опрос получает актуальные секреты. При проверке ротации используйте `nocache=true`, чтобы обновить кеш ответа.
+
+Для пилота назначьте теги по одному OLT из каждой группы, проверьте SNMP и CLI, затем проверьте зарегистрированный OLT без тега и IP вне NetBox. Создание `secrets-default` распространяет профиль на все зарегистрированные OLT без собственного тега. [API netbox-secrets](https://github.com/Onemind-Services-LLC/netbox-secrets/blob/v3.2.0/docs/api.md)
+
 ## Local Run
 
 ```bash
@@ -365,7 +379,7 @@ pip install -r requirements.txt
 PYTHONPATH=. uvicorn app.main:app --reload
 ```
 
-Минимально нужен `SNMP_COMMUNITY`.
+Для опроса через окружение задайте `SNMP_COMMUNITY`. При использовании профилей NetBox настройте интеграцию ниже.
 
 ## Docker
 

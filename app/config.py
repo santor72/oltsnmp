@@ -34,12 +34,12 @@ class Settings:
     netbox_url: str = ""
     netbox_token: str = ""
     netbox_timeout: float = 5.0
+    netbox_secrets_enabled: bool = False
+    netbox_secrets_private_key_file: str = ""
 
 
 def get_settings() -> Settings:
     community = os.getenv("SNMP_COMMUNITY", "").strip()
-    if not community:
-        raise RuntimeError("SNMP_COMMUNITY environment variable is required")
 
     return Settings(
         snmp_community=community,
@@ -66,6 +66,8 @@ def get_settings() -> Settings:
         netbox_url=os.getenv("NETBOX_URL", "").strip(),
         netbox_token=os.getenv("NETBOX_TOKEN", "").strip(),
         netbox_timeout=float(os.getenv("NETBOX_TIMEOUT", "5")),
+        netbox_secrets_enabled=os.getenv("NETBOX_SECRETS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"},
+        netbox_secrets_private_key_file=os.getenv("NETBOX_SECRETS_PRIVATE_KEY_FILE", "").strip(),
         zabbix_url=os.getenv("ZABBIX_URL", "").strip(),
         zabbix_token=os.getenv("ZABBIX_TOKEN", "").strip(),
         zabbix_timeout=float(os.getenv("ZABBIX_TIMEOUT", "5")),

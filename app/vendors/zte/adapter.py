@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Callable
 
+from app.core.credentials import CredentialError
 from app.models import OLTPortInfo, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugCLIOutput, ONUDebugInfo, ONUDebugOIDOutput, ONUInfoPerBoard, ONUPortInfo, ONUQuery, ONUPortQuery
 from app.snmp_client import SNMPClient
 from app.transformers import (
@@ -34,6 +35,8 @@ from app.vendors.zte.oid import (
 
 
 def is_timeout_error(exc: Exception | str) -> bool:
+    if isinstance(exc, CredentialError):
+        return False
     text = str(exc).lower()
     return any(marker in text for marker in ("timeout", "timed out", "no snmp response received"))
 
@@ -110,6 +113,8 @@ class ZTEAdapter:
 
         try:
             raw_name = await self.snmp_client.get(query.olt_ip, name_oid)
+        except CredentialError:
+            raise
         except Exception as exc:
             if is_timeout_error(exc):
                 raise RuntimeError(str(exc)) from exc
@@ -357,6 +362,8 @@ class ZTEAdapter:
 
         try:
             raw_name = await self.snmp_client.get(query.olt_ip, name_oid)
+        except CredentialError:
+            raise
         except Exception as exc:
             if is_timeout_error(exc):
                 raise RuntimeError(str(exc)) from exc
@@ -394,6 +401,8 @@ class ZTEAdapter:
     async def _onup_get_raw(self, query: ONUPortQuery, field: str, oid: str) -> object:
         try:
             return await self.snmp_client.get(query.olt_ip, oid)
+        except CredentialError:
+            raise
         except Exception as exc:
             if is_timeout_error(exc):
                 raise RuntimeError(f"onup {field} timeout for port={query.port} oid={oid}: {exc}") from exc
