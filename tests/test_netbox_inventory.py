@@ -62,7 +62,7 @@ class NetBoxInventoryTest(unittest.IsolatedAsyncioTestCase):
         details = await self.resolve(handler)
         response = Response()
         _apply_vendor_debug_headers(response, True, details)
-        self.assertEqual(response.headers["X-Resolved-Vendor"], "zte")
+        self.assertEqual(response.headers["X-Resolved-Vendor"], "zte320")
         self.assertEqual(response.headers["X-Vendor-Source"], "netbox")
         self.assertEqual(json.loads(response.headers["X-Vendor-Debug"])["olt_model"], "C300")
 

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import AsyncMock
 
+from app.core.registry import VendorRegistry
 from app.models import ONUQuery, ONUPortQuery
-from app.vendors.zte.adapter import ZTEAdapter, is_timeout_error
+from app.vendors.zte.adapter import ZTE320Adapter, is_timeout_error
+from app.vendors.zte.c300 import ZTE300Adapter
+from app.vendors.zte.oid import IF_DESCR_OID, IF_NAME_OID
 
 
 class FakeSNMPClient:
@@ -30,10 +34,47 @@ class FakeSNMPClient:
         ]
 
 
+
+class ZTEPortProfileTest(unittest.IsolatedAsyncioTestCase):
+    async def test_c300_uses_ifname_and_returns_canonical_physical_ports(self) -> None:
+        snmp = FakeSNMPClient()
+        snmp.walk = AsyncMock(return_value=[
+            (f"{IF_NAME_OID}.268437760", b"gpon_1/2/10"),
+            (f"{IF_NAME_OID}.268435456", b"gpon_1/2/1"),
+            (f"{IF_NAME_OID}.12", b"gpon_1/2/1:3"),
+            (f"{IF_NAME_OID}.13", b"gei_1/1/1"),
+            (f"{IF_NAME_OID}.14", b"1/2/3"),
+        ])
+        result = await ZTE300Adapter(snmp, "UTC").get_ports("192.0.2.1")
+        snmp.walk.assert_awaited_once_with("192.0.2.1", IF_NAME_OID)
+        self.assertEqual(
+            [port.model_dump() for port in result.ports],
+            [
+                {"id": "gpon-olt_1/2/1", "name": "gpon-olt_1/2/1", "ifindex": 268435456},
+                {"id": "gpon-olt_1/2/10", "name": "gpon-olt_1/2/10", "ifindex": 268437760},
+            ],
+        )
+
+    async def test_c320_keeps_ifdescr_and_legacy_aliases(self) -> None:
+        snmp = FakeSNMPClient()
+        snmp.walk = AsyncMock(return_value=[(f"{IF_DESCR_OID}.42", b"gpon-olt_1/2/1")])
+        c320 = ZTE320Adapter(snmp, "UTC")
+        c300 = ZTE300Adapter(snmp, "UTC")
+        registry = VendorRegistry([c320, c300])
+        for alias in (None, "zte", "zteolt-2.1", "zte320"):
+            selection = registry.get(alias)
+            self.assertEqual(selection.vendor, "zte320")
+            self.assertIs(selection.provider, c320)
+        self.assertIs(registry.get("zte300").provider, c300)
+        result = await c320.get_ports("192.0.2.1")
+        snmp.walk.assert_awaited_once_with("192.0.2.1", IF_DESCR_OID)
+        self.assertEqual(result.ports[0].ifindex, 42)
+
+
 class ONUDetailServiceListTest(unittest.IsolatedAsyncioTestCase):
     async def test_get_by_port_sorts_and_maps(self) -> None:
         snmp = FakeSNMPClient()
-        service = ZTEAdapter(snmp, "Asia/Jakarta")
+        service = ZTE320Adapter(snmp, "Asia/Jakarta")
 
         got = await service.get_onus("10.0.0.1", "gpon-olt_2/3/4")
 
@@ -180,7 +221,7 @@ class FakeONUDebugCLIClient:
 
 class ONUDetailServiceWalkListTest(unittest.IsolatedAsyncioTestCase):
     async def test_get_by_port_new_merges_walk_tables(self) -> None:
-        service = ZTEAdapter(FakeSNMPWalkClient(), "Asia/Jakarta")
+        service = ZTE320Adapter(FakeSNMPWalkClient(), "Asia/Jakarta")
 
         got = await service.get_onus_new("10.0.0.1", "1/1/5")
 
@@ -194,7 +235,7 @@ class ONUDetailServiceWalkListTest(unittest.IsolatedAsyncioTestCase):
 
 class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
     async def test_get_by_board_pon_onu_uses_direct_get_for_name_leaf(self) -> None:
-        service = ZTEAdapter(FakeSNMPDetailClient(), "Asia/Jakarta")
+        service = ZTE320Adapter(FakeSNMPDetailClient(), "Asia/Jakarta")
 
         got = await service.get_onu(
             ONUQuery(olt_ip="10.0.0.1", board_id=1, pon_id=1, onu_id=125)
@@ -207,7 +248,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got.olt_rx_power, "-25.304")
 
     async def test_get_by_board_pon_onu_cli(self) -> None:
-        service = ZTEAdapter(FakeSNMPDetailClient(), "Asia/Jakarta", cli_transport=FakeCLIClient())
+        service = ZTE320Adapter(FakeSNMPDetailClient(), "Asia/Jakarta", cli_transport=FakeCLIClient())
 
         got = await service.get_onu_cli(
             ONUQuery(olt_ip="10.0.0.1", board_id=1, pon_id=1, onu_id=125),
@@ -221,7 +262,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got.cli_details.phase_state, "working")
 
     async def test_get_by_port_onu_uses_direct_get_for_name_leaf(self) -> None:
-        service = ZTEAdapter(FakeSNMPDetailClient(), "Asia/Jakarta")
+        service = ZTE320Adapter(FakeSNMPDetailClient(), "Asia/Jakarta")
 
         got = await service.get_onup(
             ONUPortQuery(olt_ip="10.0.0.1", port="gpon-olt_1/1/1", onu_id=125)
@@ -234,7 +275,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got.olt_rx_power, "-25.304")
 
     async def test_get_by_port_onu_cli(self) -> None:
-        service = ZTEAdapter(FakeSNMPDetailClient(), "Asia/Jakarta", cli_transport=FakeCLIClient())
+        service = ZTE320Adapter(FakeSNMPDetailClient(), "Asia/Jakarta", cli_transport=FakeCLIClient())
 
         got = await service.get_onup_cli(
             ONUPortQuery(olt_ip="10.0.0.1", port="gpon-olt_1/1/1", onu_id=125),
@@ -249,7 +290,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_by_port_onu_cli_preserves_shelf_slot_and_port(self) -> None:
         cli = FakeCLIClient()
-        service = ZTEAdapter(FakeSNMPDetailClient(), "Asia/Jakarta", cli_transport=cli)
+        service = ZTE320Adapter(FakeSNMPDetailClient(), "Asia/Jakarta", cli_transport=cli)
 
         got = await service.get_onup_cli(
             ONUPortQuery(olt_ip="10.0.0.1", port="gpon-olt_2/3/4", onu_id=125),
@@ -262,7 +303,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gpon-olt_2/3/4", cli.calls[0][1][3])
 
     async def test_timeout_on_port_name_get_is_runtime_error(self) -> None:
-        service = ZTEAdapter(FakeSNMPTimeoutClient(), "Asia/Jakarta")
+        service = ZTE320Adapter(FakeSNMPTimeoutClient(), "Asia/Jakarta")
 
         with self.assertRaises(RuntimeError):
             await service.get_onup(
@@ -270,7 +311,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_timeout_on_name_get_is_runtime_error(self) -> None:
-        service = ZTEAdapter(FakeSNMPTimeoutClient(), "Asia/Jakarta")
+        service = ZTE320Adapter(FakeSNMPTimeoutClient(), "Asia/Jakarta")
 
         with self.assertRaises(RuntimeError):
             await service.get_onu(
@@ -278,7 +319,7 @@ class ONUDetailServiceDetailTest(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_get_onu_debug_returns_cli_outputs(self) -> None:
-        service = ZTEAdapter(FakeSNMPDebugClient(), "Asia/Jakarta", cli_transport=FakeONUDebugCLIClient())
+        service = ZTE320Adapter(FakeSNMPDebugClient(), "Asia/Jakarta", cli_transport=FakeONUDebugCLIClient())
 
         got = await service.get_onu_debug(
             ONUPortQuery(olt_ip="10.0.0.1", port="1/2/10", onu_id=46)

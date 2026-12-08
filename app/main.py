@@ -20,7 +20,8 @@ from app.inventory.zabbix import ZabbixInventory
 from app.models import CacheInvalidateResult, OLTPortsResult, ONUCLIInfo, ONUCustomerInfo, ONUDebugInfo, ONUInfoPerBoard, ONUPortInfo, ONUQuery, ONUPortQuery
 from app.services.onu_service import OnuService
 from app.snmp_client import SNMPClient
-from app.vendors.zte.adapter import ZTEAdapter
+from app.vendors.zte.adapter import ZTE320Adapter
+from app.vendors.zte.c300 import ZTE300Adapter
 from app.vendors.zte.cli_transport import ZTECLITransport
 from app.vendors.zte.clock import ZTEClock
 
@@ -76,13 +77,14 @@ def _build_dependencies() -> tuple[object, object, object, object]:
         db=settings.redis_db,
         prefix=settings.redis_prefix,
     )
-    zte_adapter = ZTEAdapter(
-        snmp_client,
-        settings.olt_timezone,
-        cli_transport=zte_cli_transport,
-        clock=ZTEClock(snmp_client, cache_client),
+    zte_clock = ZTEClock(snmp_client, cache_client)
+    registry = VendorRegistry(
+        [
+            ZTE320Adapter(snmp_client, settings.olt_timezone, zte_cli_transport, clock=zte_clock),
+            ZTE300Adapter(snmp_client, settings.olt_timezone, zte_cli_transport, clock=zte_clock),
+        ],
+        default_vendor=settings.default_vendor,
     )
-    registry = VendorRegistry([zte_adapter], default_vendor=settings.default_vendor)
     inventory_providers = []
     if netbox is not None:
         inventory_providers.append(

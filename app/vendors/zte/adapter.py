@@ -58,10 +58,10 @@ def _onup_missing_default(field: str) -> str:
     return ""
 
 
-class ZTEAdapter:
+class ZTE320Adapter:
     @property
     def vendor_tags(self) -> tuple[str, ...]:
-        return ("zte", "zteolt-2.1")
+        return ("zte320", "zte", "zteolt-2.1")
 
     def __init__(
         self,
@@ -81,20 +81,27 @@ class ZTEAdapter:
         return ZTECLITransport.default_fallback_access
 
     async def get_ports(self, olt_ip: str) -> OLTPortsResult:
+        return await self._discover_ports(olt_ip, IF_DESCR_OID)
+
+    async def _discover_ports(
+        self, olt_ip: str, table_oid: str, normalize: Callable[[str], str] | None = None,
+    ) -> OLTPortsResult:
         try:
-            rows = await self.snmp_client.walk(olt_ip, IF_DESCR_OID)
+            rows = await self.snmp_client.walk(olt_ip, table_oid)
         except RuntimeError as exc:
             if is_timeout_error(exc):
                 raise TimeoutError(str(exc)) from exc
             raise
         observed_at = datetime.now(timezone.utc)
-        prefix = f"{IF_DESCR_OID}."
+        prefix = f"{table_oid}."
         ports: dict[str, tuple[tuple[int, int, int], OLTPortInfo]] = {}
         for oid, value in rows:
             if_index = oid.removeprefix(prefix)
             if not if_index.isdecimal():
                 continue
             description = value.decode(errors="replace") if isinstance(value, bytes) else str(value)
+            if normalize is not None:
+                description = normalize(description)
             if not description.startswith(("gpon-olt_", "epon-olt_")):
                 continue
             try:

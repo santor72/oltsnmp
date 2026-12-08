@@ -97,7 +97,7 @@ class ONUPortEventTimeTest(unittest.TestCase):
         return response.json()
 
     def test_control_event_observation_time_on_poll_cache_hit_and_refresh(self):
-        key = self.cache.key("onup", "zte", OLT_IP, QUERY["port"], QUERY["onu_id"])
+        key = self.cache.key("onup", "zte320", OLT_IP, QUERY["port"], QUERY["onu_id"])
         with patch("app.main.datetime", wraps=datetime) as server_clock:
             server_clock.now.return_value = datetime(2026, 11, 30, 20, 5, 33, 456789, tzinfo=UTC)
             fresh = self.client.get("/onup", params=QUERY)
@@ -129,7 +129,7 @@ class ONUPortEventTimeTest(unittest.TestCase):
         self.assertEqual(self.snmp.clock_requests, [(OLT_IP, CLOCK_OIDS)])
 
     def test_legacy_cache_entry_without_observed_at_forces_poll(self):
-        key = self.cache.key("onup", "zte", OLT_IP, QUERY["port"], QUERY["onu_id"])
+        key = self.cache.key("onup", "zte320", OLT_IP, QUERY["port"], QUERY["onu_id"])
         self.cache.entries[key] = (60, {
             "board": 2, "pon": 9, "onu_id": 70, "name": "onu", "last_offline": "2026-11-30 23:04:51",
         })
@@ -142,7 +142,7 @@ class ONUPortEventTimeTest(unittest.TestCase):
 
     def test_failed_refresh_leaves_prior_result_and_observation(self):
         fresh = self.client.get("/onup", params=QUERY)
-        key = self.cache.key("onup", "zte", OLT_IP, QUERY["port"], QUERY["onu_id"])
+        key = self.cache.key("onup", "zte320", OLT_IP, QUERY["port"], QUERY["onu_id"])
         previous = self.cache.entries[key]
         self.snmp.timeout_for_detail = True
         with patch.object(self.cli, "run_commands", side_effect=RuntimeError("CLI failed")):
@@ -293,7 +293,7 @@ class ONUListObservationTest(unittest.TestCase):
         snmp = FakeSNMPWalkClient()
         cache = MemoryCache()
         params = {key: QUERY[key] for key in ("vendor", "olt_ip", "port")}
-        key = cache.key("onus-new", params["vendor"], params["olt_ip"], params["port"])
+        key = cache.key("onus-new", "zte320", params["olt_ip"], params["port"])
         cache.entries[key] = (300, [])
         first_observation = datetime(2026, 11, 30, 20, 5, 33, 456789, tzinfo=UTC)
         next_observation = datetime(2026, 11, 30, 20, 6, 10, tzinfo=UTC)
