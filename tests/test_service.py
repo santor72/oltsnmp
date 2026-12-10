@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 from app.core.registry import VendorRegistry
 from app.models import ONUQuery, ONUPortQuery
@@ -55,9 +55,25 @@ class ZTEPortProfileTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_c320_keeps_ifdescr_and_legacy_aliases(self) -> None:
+    async def test_c320_prefers_ifname_with_ifdescr_fallback_and_keeps_aliases(self) -> None:
         snmp = FakeSNMPClient()
-        snmp.walk = AsyncMock(return_value=[(f"{IF_DESCR_OID}.42", b"gpon-olt_1/2/1")])
+        snmp.walk = AsyncMock(side_effect=[
+            [
+                (f"{IF_NAME_OID}.41", b"gpon_1/2/1"),
+                (f"{IF_NAME_OID}.42", b"gpon_1/2/2"),
+                (f"{IF_NAME_OID}.43", b""),
+                (f"{IF_NAME_OID}.44", b"gpon_1/2/4:12"),
+            ],
+            [
+                (f"{IF_DESCR_OID}.41", b""),
+                (f"{IF_DESCR_OID}.42", b"gpon-olt_1/2/1"),
+                (f"{IF_DESCR_OID}.43", b"gpon-olt_1/2/3"),
+                (f"{IF_DESCR_OID}.44", b"epon_1/2/4"),
+                (f"{IF_DESCR_OID}.45", b"gpon-olt_1/2/5"),
+                (f"{IF_DESCR_OID}.46", b"gpon-olt_1/2/2"),
+                (f"{IF_DESCR_OID}.47", b"gei_1/2/7"),
+            ],
+        ])
         c320 = ZTE320Adapter(snmp, "UTC")
         c300 = ZTE300Adapter(snmp, "UTC")
         registry = VendorRegistry([c320, c300])
@@ -67,8 +83,20 @@ class ZTEPortProfileTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(selection.provider, c320)
         self.assertIs(registry.get("zte300").provider, c300)
         result = await c320.get_ports("192.0.2.1")
-        snmp.walk.assert_awaited_once_with("192.0.2.1", IF_DESCR_OID)
-        self.assertEqual(result.ports[0].ifindex, 42)
+        self.assertEqual(snmp.walk.await_args_list, [
+            call("192.0.2.1", IF_NAME_OID),
+            call("192.0.2.1", IF_DESCR_OID),
+        ])
+        self.assertEqual(
+            [(port.id, port.ifindex) for port in result.ports],
+            [
+                ("gpon-olt_1/2/1", 41),
+                ("gpon-olt_1/2/2", 42),
+                ("gpon-olt_1/2/3", 43),
+                ("epon-olt_1/2/4", 44),
+                ("gpon-olt_1/2/5", 45),
+            ],
+        )
 
 
 class ONUDetailServiceListTest(unittest.IsolatedAsyncioTestCase):

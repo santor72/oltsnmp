@@ -20,4 +20,4 @@ class ZTE300Adapter(ZTE320Adapter):
         return "gpon-olt_" + "/".join(str(int(part)) for part in match.groups())
 
     async def get_ports(self, olt_ip: str) -> OLTPortsResult:
-        return await self._discover_ports(olt_ip, IF_NAME_OID, self._normalize_port_name)
+        return await self._discover_ports(olt_ip, (IF_NAME_OID, self._normalize_port_name))

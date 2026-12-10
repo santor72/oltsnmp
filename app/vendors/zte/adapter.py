@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -27,6 +28,7 @@ from app.vendors.zte.oid import (
     BASE_OID_1,
     BASE_OID_2,
     IF_DESCR_OID,
+    IF_NAME_OID,
     SNMP_OID_SUFFIX,
     generate_board_pon_oids,
     generate_onup_oids,
@@ -81,36 +83,51 @@ class ZTE320Adapter:
         return ZTECLITransport.default_fallback_access
 
     async def get_ports(self, olt_ip: str) -> OLTPortsResult:
-        return await self._discover_ports(olt_ip, IF_DESCR_OID)
+        return await self._discover_ports(
+            olt_ip,
+            (IF_NAME_OID, self._normalize_port_label),
+            (IF_DESCR_OID, self._normalize_port_label),
+        )
+
+    @staticmethod
+    def _normalize_port_label(label: str) -> str:
+        return re.sub(r"^(gpon|epon)_", r"\1-olt_", label.strip())
 
     async def _discover_ports(
-        self, olt_ip: str, table_oid: str, normalize: Callable[[str], str] | None = None,
+        self, olt_ip: str, *tables: tuple[str, Callable[[str], str]],
     ) -> OLTPortsResult:
-        try:
-            rows = await self.snmp_client.walk(olt_ip, table_oid)
-        except RuntimeError as exc:
-            if is_timeout_error(exc):
-                raise TimeoutError(str(exc)) from exc
-            raise
-        observed_at = datetime.now(timezone.utc)
-        prefix = f"{table_oid}."
         ports: dict[str, tuple[tuple[int, int, int], OLTPortInfo]] = {}
-        for oid, value in rows:
-            if_index = oid.removeprefix(prefix)
-            if not if_index.isdecimal():
-                continue
-            description = value.decode(errors="replace") if isinstance(value, bytes) else str(value)
-            if normalize is not None:
-                description = normalize(description)
-            if not description.startswith(("gpon-olt_", "epon-olt_")):
-                continue
+        recognized_indexes: set[int] = set()
+        for table_oid, normalize in tables:
             try:
-                port = parse_onup_port(description)
-            except ValueError:
-                continue
-            position = (port.shelf_id, port.slot_id, port.port_id)
-            info = OLTPortInfo(id=description, name=description, ifindex=int(if_index))
-            ports.setdefault(description, (position, info))
+                rows = await self.snmp_client.walk(olt_ip, table_oid)
+            except RuntimeError as exc:
+                if is_timeout_error(exc):
+                    raise TimeoutError(str(exc)) from exc
+                raise
+
+            prefix = f"{table_oid}."
+            for oid, value in rows:
+                index = oid.removeprefix(prefix)
+                if not index.isdecimal():
+                    continue
+                ifindex = int(index)
+                if ifindex in recognized_indexes:
+                    continue
+                description = value.decode(errors="replace") if isinstance(value, bytes) else str(value)
+                description = normalize(description)
+                if not description.startswith(("gpon-olt_", "epon-olt_")):
+                    continue
+                try:
+                    port = parse_onup_port(description)
+                except ValueError:
+                    continue
+                recognized_indexes.add(ifindex)
+                position = (port.shelf_id, port.slot_id, port.port_id)
+                info = OLTPortInfo(id=description, name=description, ifindex=ifindex)
+                ports.setdefault(description, (position, info))
+
+        observed_at = datetime.now(timezone.utc)
         ordered = sorted(ports.values(), key=lambda entry: (entry[0], entry[1].id))
         return OLTPortsResult(observed_at=observed_at, ports=[info for _, info in ordered])
 
